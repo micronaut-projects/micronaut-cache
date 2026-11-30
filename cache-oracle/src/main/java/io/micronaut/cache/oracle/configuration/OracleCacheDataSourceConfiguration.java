@@ -28,12 +28,12 @@ import org.slf4j.LoggerFactory;
  */
 @ConfigurationProperties("micronaut.oracle.cache")
 public final class OracleCacheDataSourceConfiguration {
-    private static final Logger LOG = LoggerFactory.getLogger(OracleCacheDataSourceConfiguration.class);
-
     /**
      * Default SQL object prefix.
      */
     public static final String DEFAULT_PREFIX = "MN";
+
+    private static final Logger LOG = LoggerFactory.getLogger(OracleCacheDataSourceConfiguration.class);
 
     private String datasource;
     private String prefix = DEFAULT_PREFIX;
