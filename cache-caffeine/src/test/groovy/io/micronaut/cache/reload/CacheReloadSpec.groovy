@@ -7,6 +7,7 @@ import io.micronaut.cache.CounterService
 import io.micronaut.cache.SyncCache
 import io.micronaut.cache.caffeine.DefaultSyncCache
 import io.micronaut.cache.interceptor.CacheInterceptor
+import io.micronaut.cache.interceptor.DefaultCacheKeyGenerator
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.reload.ClassChange
 import io.micronaut.context.reload.ClassChangeEvent
@@ -69,6 +70,43 @@ class CacheReloadSpec extends Specification {
         and: 'the interceptor, whose maps are keyed by methods that did not change, is kept'
         context.getBean(CacheInterceptor).is(interceptor)
         context.getBean(CounterService).is(service)
+
+        cleanup:
+        context.close()
+    }
+
+    void "in development mode an in-place change of a key generator, or of the generated definition of a bean with cache operations, invalidates every cache"() {
+        given:
+        ApplicationContext context = devContext(true)
+        CounterService service = context.getBean(CounterService)
+        String counterDefinition = context.getBeanDefinition(CounterService).getClass().name
+        String managerDefinition = context.getBeanDefinition(CacheManager).getClass().name
+
+        when: 'a class that is no longer loadable changes'
+        service.increment('one')
+        context.publishEvent(classChange([] as Set, [new ClassChange('io.micronaut.cache.reload.Removed', ClassChange.Kind.REMOVED)], ReloadStrategy.RELOAD))
+
+        then: 'nothing of the new generation was cached from it'
+        size(context, 'counter') == 1
+
+        when: 'the generated definition of a bean without cache operations changes'
+        context.publishEvent(classChange([] as Set, [new ClassChange(managerDefinition, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
+
+        then:
+        size(context, 'counter') == 1
+
+        when: 'a cache key generator changes'
+        context.publishEvent(classChange([] as Set, [new ClassChange(DefaultCacheKeyGenerator.name, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
+
+        then: 'the keys of the cached values may no longer be the ones computed'
+        size(context, 'counter') == 0
+
+        when: 'the generated definition of a bean with cache operations changes'
+        service.increment('one')
+        context.publishEvent(classChange([] as Set, [new ClassChange(counterDefinition, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
+
+        then:
+        size(context, 'counter') == 0
 
         cleanup:
         context.close()

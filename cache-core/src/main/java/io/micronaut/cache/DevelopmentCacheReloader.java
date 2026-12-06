@@ -186,6 +186,24 @@ final class DevelopmentCacheReloader {
      * @param reason Why, for the log
      */
     private void invalidateAll(String reason) {
+        List<Object> caches = caches();
+        if (caches.isEmpty()) {
+            return;
+        }
+        LOG.debug("Invalidating {} caches: {}", caches.size(), reason);
+        for (Object cache : caches) {
+            if (!invalidate(cache)) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * The caches the context holds, each once.
+     *
+     * @return The caches
+     */
+    private List<Object> caches() {
         List<Object> caches = new ArrayList<>();
         for (BeanRegistration<CacheManager> registration : beanContext.getActiveBeanRegistrations(CacheManager.class)) {
             CacheManager<?> manager = registration.bean();
@@ -203,25 +221,30 @@ final class DevelopmentCacheReloader {
         for (BeanRegistration<AsyncCache> registration : beanContext.getActiveBeanRegistrations(AsyncCache.class)) {
             add(caches, registration.bean());
         }
-        if (caches.isEmpty()) {
-            return;
-        }
-        LOG.debug("Invalidating {} caches: {}", caches.size(), reason);
-        for (Object cache : caches) {
-            try {
-                if (cache instanceof SyncCache<?> sync) {
-                    sync.invalidateAll();
-                } else if (cache instanceof AsyncCache<?> async) {
-                    // waited for: the reload completes only once nothing of the retired code can be served from the cache
-                    async.invalidateAll().get(INVALIDATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            } catch (RuntimeException | ExecutionException | TimeoutException e) {
-                LOG.warn("Cache {} could not be invalidated: {}", ((Cache<?>) cache).getName(), e.getMessage(), e);
+        return caches;
+    }
+
+    /**
+     * Invalidates a cache, and waits for an asynchronous one.
+     *
+     * @param cache The cache
+     * @return Whether to go on: false once the thread is interrupted
+     */
+    private static boolean invalidate(Object cache) {
+        try {
+            if (cache instanceof SyncCache<?> sync) {
+                sync.invalidateAll();
+            } else if (cache instanceof AsyncCache<?> async) {
+                // waited for: the reload completes only once nothing of the retired code can be served from the cache
+                async.invalidateAll().get(INVALIDATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (RuntimeException | ExecutionException | TimeoutException e) {
+            LOG.warn("Cache {} could not be invalidated: {}", ((Cache<?>) cache).getName(), e.getMessage(), e);
         }
+        return true;
     }
 
     private static void add(List<Object> caches, Object cache) {
