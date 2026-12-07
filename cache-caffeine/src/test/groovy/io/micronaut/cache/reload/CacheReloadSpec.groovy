@@ -13,6 +13,7 @@ import io.micronaut.cache.caffeine.DefaultSyncCache
 import io.micronaut.cache.interceptor.CacheInterceptor
 import io.micronaut.cache.interceptor.DefaultCacheKeyGenerator
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.RuntimeBeanDefinition
 import io.micronaut.context.reload.ClassChange
 import io.micronaut.context.reload.ClassChangeEvent
 import io.micronaut.context.reload.ReloadStrategy
@@ -30,6 +31,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.function.Supplier
 
 class CacheReloadSpec extends Specification {
@@ -258,6 +264,39 @@ class CacheReloadSpec extends Specification {
         manager.cache.nativeCache.isEmpty()
 
         cleanup:
+        context.close()
+    }
+
+    void "in development mode an in-place change of a definition whose bean type no longer resolves invalidates every cache"() {
+        given:
+        ApplicationContext context = devContext(true)
+        RuntimeBeanDefinition<Object> resolvable = RuntimeBeanDefinition.of(new Object())
+        AtomicBoolean unresolvable = new AtomicBoolean()
+        RuntimeBeanDefinition<Object> definition = (RuntimeBeanDefinition<Object>) Proxy.newProxyInstance(
+            CacheReloadSpec.classLoader, [RuntimeBeanDefinition] as Class[], { proxy, Method method, Object[] args ->
+                if (method.name == 'getBeanType' && unresolvable.get()) {
+                    throw new NoClassDefFoundError('io/micronaut/cache/reload/Removed')
+                }
+                try {
+                    Object result = method.invoke(resolvable, args)
+                    // the reference loads the definition: this one, not the one it forwards to
+                    return result.is(resolvable) ? proxy : result
+                } catch (InvocationTargetException e) {
+                    throw e.cause
+                }
+            } as InvocationHandler)
+        context.registerBeanDefinition(definition)
+        cacheOne(context)
+
+        when: 'its class changes in place, and its bean type no longer loads'
+        unresolvable.set(true)
+        context.publishEvent(classChange([] as Set, [new ClassChange(definition.getClass().name, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
+
+        then: 'what it was is unknown, so it counts'
+        size(context, 'counter') == 0
+
+        cleanup:
+        unresolvable.set(false)
         context.close()
     }
 

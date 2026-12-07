@@ -130,7 +130,8 @@ final class DevelopmentCacheReloader {
         // were, and the event tells those built from a changed class
         for (BeanDefinition<?> definition : beanContext.getAllBeanDefinitions()) {
             if (change.affectsDefinition(definition) && (generatesKeys(definition) || hasCacheOperations(definition))) {
-                invalidateAll(definition.getBeanType().getName() + " changed");
+                // named by the definition: its bean type may no longer resolve, which is why it counts
+                invalidateAll("the bean of " + definition.getClass().getName() + " changed");
                 return;
             }
         }
