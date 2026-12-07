@@ -70,14 +70,20 @@ class CacheReloadSpec extends Specification {
         when: 'a class with cache operations is redefined in place'
         context.publishEvent(classChange([] as Set, [new ClassChange(CounterService.name, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
 
-        then: 'every cache is emptied, the dynamic ones included, and the next invocation computes the value again'
+        then: 'every cache is emptied, the dynamic ones included'
         size(context, 'counter') == 0
         !dynamic.get('key', String).present
-        service.getValue('one') == 2
 
-        and: 'the interceptor, whose maps are keyed by methods that did not change, is kept'
-        context.getBean(CacheInterceptor).is(interceptor)
-        context.getBean(CounterService).is(service)
+        and: 'the caches are recreated, and the interceptor and the advised beans with them, so that a call still pending writes into a cache nothing reads'
+        !context.getBean(CacheManager).getCache('dynamic').is(dynamic)
+        !context.getBean(CacheInterceptor).is(interceptor)
+        !context.getBean(CounterService).is(service)
+
+        and: 'the new bean caches through the new interceptor'
+        context.getBean(CounterService).increment('two') == 1
+        context.getBean(CounterService).incrementNoCache('two') == 2
+        context.getBean(CounterService).getValue('two') == 1
+        size(context, 'counter') == 1
 
         cleanup:
         context.close()
@@ -86,13 +92,12 @@ class CacheReloadSpec extends Specification {
     void "in development mode an in-place change of a key generator, or of the generated definition of a bean with cache operations, invalidates every cache"() {
         given:
         ApplicationContext context = devContext(true)
-        CounterService service = context.getBean(CounterService)
         String counterDefinition = context.getBeanDefinition(CounterService).getClass().name
         String managerDefinition = context.getBeanDefinition(CacheManager).getClass().name
         String keyGeneratorDefinition = context.getBeanDefinition(MappedKeyGenerator).getClass().name
 
         when: 'a class that is no longer loadable changes'
-        service.increment('one')
+        cacheOne(context)
         context.publishEvent(classChange([] as Set, [new ClassChange('io.micronaut.cache.reload.Removed', ClassChange.Kind.REMOVED)], ReloadStrategy.RELOAD))
 
         then: 'nothing of the new generation was cached from it'
@@ -111,21 +116,21 @@ class CacheReloadSpec extends Specification {
         size(context, 'counter') == 0
 
         when: 'the generated definition of a bean with cache operations changes'
-        service.increment('one')
+        cacheOne(context)
         context.publishEvent(classChange([] as Set, [new ClassChange(counterDefinition, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
 
         then:
         size(context, 'counter') == 0
 
         when: 'the generated definition of a key generator changes'
-        service.increment('one')
+        cacheOne(context)
         context.publishEvent(classChange([] as Set, [new ClassChange(keyGeneratorDefinition, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
 
         then:
         size(context, 'counter') == 0
 
         when: 'a change applied in place names no class, as a Python method body patched in place where the classes generated from it stayed the same does'
-        service.increment('one')
+        cacheOne(context)
         context.publishEvent(classChange([] as Set, [], ReloadStrategy.RELOAD))
 
         then: 'what changed is unknown'
@@ -203,6 +208,35 @@ class CacheReloadSpec extends Specification {
         cleanup:
         logger.detachAppender(log)
         executor.shutdownNow()
+        context.close()
+    }
+
+    void "in development mode a cached call still pending when a reload invalidates the caches does not write the result of the replaced code where the next call reads"() {
+        given:
+        ApplicationContext context = devContext(true)
+        PendingService service = context.getBean(PendingService)
+        CompletableFuture<String> replaced = new CompletableFuture<>()
+        service.willReturn(replaced)
+
+        when: 'a call misses the cache, and is still pending when a class with cache operations is redefined in place'
+        CompletableFuture<String> call = service.lookup('fred')
+        context.publishEvent(classChange([] as Set, [new ClassChange(PendingService.name, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
+
+        and: 'it completes with what the replaced code computed'
+        replaced.complete('old')
+
+        then: 'its caller gets that result'
+        call.get(10, TimeUnit.SECONDS) == 'old'
+
+        when: 'the same key is looked up again'
+        PendingService current = context.getBean(PendingService)
+        current.willReturn(CompletableFuture.completedFuture('new'))
+
+        then: 'the late write went to a cache nothing reads any more: the edited code computes the value, which is cached'
+        current.lookup('fred').get(10, TimeUnit.SECONDS) == 'new'
+        current.lookup('fred').get(10, TimeUnit.SECONDS) == 'new'
+
+        cleanup:
         context.close()
     }
 
@@ -299,6 +333,14 @@ class CacheReloadSpec extends Specification {
     private static long size(ApplicationContext context, String name) {
         DefaultSyncCache cache = (DefaultSyncCache) context.getBean(CacheManager).getCache(name)
         return cache.nativeCache.asMap().size()
+    }
+
+    /**
+     * Caches a value through the bean the context holds now, which a reload may have recreated.
+     */
+    private static void cacheOne(ApplicationContext context) {
+        context.getBean(CounterService).increment('one')
+        assert size(context, 'counter') == 1
     }
 
     private static ClassChangeEvent cachedClassChange() {

@@ -52,16 +52,23 @@ import java.util.concurrent.TimeoutException;
  *     computed by the code it replaces, and can hold instances of the retired classes.</li>
  *     <li>A change applied in place that names no class, such as the body of a Python method patched where the
  *     classes generated from it stayed the same, invalidates every cache too: what changed is unknown.</li>
+ *     <li>Whenever it invalidates the caches, it also recreates the cache beans and the cache managers, and with
+ *     them, as the dependency graph records, the cache interceptors and the advised beans that hold one: a cached
+ *     call that missed before the invalidation and completes after it, as a pending {@code CompletionStage} or
+ *     {@code Publisher} does, writes what the replaced code computed through the interceptor it started on, into a
+ *     cache that the new interceptor no longer reads. A cache whose entries live outside its bean, such as a remote
+ *     store, which the new bean reads too, still receives such a late write. Nothing of this is on the path of a
+ *     cached invocation.</li>
  *     <li>A class change applied in place that retires a classloader also recreates the cache interceptors,
- *     whose operation and key generator maps are keyed by the methods and classes of the retired generation.
- *     The advised beans that hold an interceptor are destroyed with it, as the dependency graph records, and
- *     are created again on top of the new one.</li>
+ *     whose operation and key generator maps are keyed by the methods and classes of the retired generation,
+ *     should one not be a dependent of a cache.</li>
  * </ul>
  *
  * <p>A change that restarts the application is ignored: the new context has new caches. Each bean is recreated
  * through {@link WatchableBeanContext#recreate(Object)}; a context that does not track bean dependencies recreates
  * nothing, and the beans are kept, rather than replaced under the beans that received them. The caches are still
- * invalidated.</p>
+ * invalidated. A recreation that would stop the running application, such as of a bean the server received, is
+ * refused by the context, which has the development runtime restart the application instead.</p>
  *
  * <p>It holds the context only, never a cache bean: a bean that received one is a dependent of it, which
  * recreating it would destroy along with its watches.</p>
@@ -99,7 +106,7 @@ final class DevelopmentCacheReloader {
         }
         if (!change.retiredLoaders().isEmpty()) {
             invalidateAll("a reload retired a classloader");
-            recreate(CacheInterceptor.class, "a reload retired a classloader");
+            recreate("a reload retired a classloader", CacheInterceptor.class);
             return;
         }
         if (change.changes().isEmpty()) {
@@ -226,21 +233,22 @@ final class DevelopmentCacheReloader {
     /**
      * Invalidates every cache the context holds: the caches of each cache manager, which include the ones a
      * dynamic cache manager created on demand, and the cache beans. A manager or a cache nobody asked for yet
-     * holds nothing.
+     * holds nothing. Then recreates the cache beans and the managers, so that a cached call still pending writes
+     * its result into a cache nothing reads any more.
      *
      * @param reason Why, for the log
      */
     private void invalidateAll(String reason) {
         List<Object> caches = caches();
-        if (caches.isEmpty()) {
-            return;
-        }
-        LOG.debug("Invalidating {} caches: {}", caches.size(), reason);
-        for (Object cache : caches) {
-            if (!invalidate(cache)) {
-                return;
+        if (!caches.isEmpty()) {
+            LOG.debug("Invalidating {} caches: {}", caches.size(), reason);
+            for (Object cache : caches) {
+                if (!invalidate(cache)) {
+                    return;
+                }
             }
         }
+        recreate(reason, SyncCache.class, AsyncCache.class, CacheManager.class);
     }
 
     /**
@@ -305,28 +313,30 @@ final class DevelopmentCacheReloader {
     }
 
     /**
-     * Recreates the singletons of a type the context holds, and the beans that received them. Nothing is created
+     * Recreates the singletons of the types the context holds, and the beans that received them. Nothing is created
      * that was not created already.
      *
-     * @param type The bean type
      * @param reason Why, for the log
+     * @param types The bean types
      */
-    private void recreate(Class<?> type, String reason) {
-        if (!(beanContext instanceof WatchableBeanContext context)) {
+    private void recreate(String reason, Class<?>... types) {
+        if (!(beanContext instanceof WatchableBeanContext context) || !context.isRecreateSupported()) {
             return;
         }
         // taken first: recreating one destroys the beans that received it, as the graph records them
         List<Object> beans = new ArrayList<>();
-        for (BeanRegistration<?> registration : beanContext.getActiveBeanRegistrations(type)) {
-            add(beans, registration.bean());
+        for (Class<?> type : types) {
+            for (BeanRegistration<?> registration : beanContext.getActiveBeanRegistrations(type)) {
+                add(beans, registration.bean());
+            }
         }
         if (beans.isEmpty()) {
             return;
         }
-        LOG.debug("Recreating {}: {}", type.getSimpleName(), reason);
+        LOG.debug("Recreating {} beans: {}", beans.size(), reason);
         for (Object bean : beans) {
-            // false for a bean destroyed with one recreated before it, and for all of them in a context that does
-            // not track bean dependencies: they are kept, and read again after a restart
+            // false for a bean destroyed with one recreated before it, such as a cache manager with a cache it
+            // received, and for a singleton registered at runtime, which is kept
             context.recreate(bean);
         }
     }
