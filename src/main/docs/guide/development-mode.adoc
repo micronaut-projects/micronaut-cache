@@ -9,6 +9,8 @@ A reload that the development runtime applies in place, while the application ke
 
 A change to a class without cache operations leaves the caches as they are. A change that restarts the application invalidates nothing: the new application context creates new caches.
 
+NOTE: A restart never touches an external store. A cache whose entries live outside the application, such as Redis or Infinispan, keeps the entries the code before the restart computed, and the restarted application reads them, so a cached method edited before the restart can return its earlier result until the entry expires or is evicted. Development mode leaves a store that other processes may share as it is. Give the cache a short expiry in development mode, or clear it yourself, if you need the new result at once.
+
 An invalidation empties every cache:
 
 * every named cache of every active link:{api}/io/micronaut/cache/CacheManager.html[CacheManager], including the caches a dynamic cache manager created on demand;
