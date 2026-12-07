@@ -1,0 +1,19 @@
+When the application runs in Micronaut development mode, a bean that exists only in development mode invalidates the caches when a reload changes code that cached values may have been computed from. Outside development mode the bean is not created, and nothing of it is on the path of a cached invocation.
+
+A reload that the development runtime applies in place, while the application keeps running, invalidates the caches when:
+
+* it retires a classloader;
+* it changes a class with cache annotations, on the class or on a method, a class that implements link:{api}/io/micronaut/cache/interceptor/CacheKeyGenerator.html[CacheKeyGenerator], or a class nested in one of them, such as an anonymous or inner helper class;
+* it changes a class that a bean with cache operations, or a key generator bean, is built from, such as its generated bean definition or a supertype;
+* it names no changed class at all, as when the body of a Python method is patched in place and the classes generated from it stay the same: what changed is unknown.
+
+A change to a class without cache operations leaves the caches as they are. A change that restarts the application invalidates nothing: the new application context creates new caches.
+
+An invalidation empties every cache:
+
+* every named cache of every active link:{api}/io/micronaut/cache/CacheManager.html[CacheManager], including the caches a dynamic cache manager created on demand;
+* every link:{api}/io/micronaut/cache/SyncCache.html[SyncCache] and link:{api}/io/micronaut/cache/AsyncCache.html[AsyncCache] bean. The reload waits for an asynchronous cache to be invalidated, and logs a warning naming a cache that could not be.
+
+It then recreates the cache beans and the cache managers, and with them the cache interceptor and the beans whose methods it caches, so that a cached call still pending during the reload writes its result into a cache that is no longer read. This holds for caches whose entries live in the application, such as Caffeine caches. A cache whose entries live in a store outside the application can still receive such a late write.
+
+WARNING: A cache backed by a shared external store, such as Redis or Infinispan, is cleared in that store, for every process that uses it. Use a store of your own in development mode if other processes must keep what they cached.
