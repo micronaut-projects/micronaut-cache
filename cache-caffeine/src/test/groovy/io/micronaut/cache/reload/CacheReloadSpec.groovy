@@ -1,6 +1,9 @@
 package io.micronaut.cache.reload
 
-import io.micronaut.cache.AbstractMapBasedSyncCache
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.micronaut.cache.AsyncCache
 import io.micronaut.cache.CacheManager
 import io.micronaut.cache.CounterService
@@ -12,9 +15,19 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.reload.ClassChange
 import io.micronaut.context.reload.ClassChangeEvent
 import io.micronaut.context.reload.ReloadStrategy
-import io.micronaut.core.convert.ConversionService
+import io.micronaut.core.type.Argument
 import io.micronaut.inject.qualifiers.Qualifiers
+import org.slf4j.LoggerFactory
 import spock.lang.Specification
+
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.function.Supplier
 
 class CacheReloadSpec extends Specification {
 
@@ -27,9 +40,6 @@ class CacheReloadSpec extends Specification {
         CacheInterceptor interceptor = context.getBean(CacheInterceptor)
         SyncCache<?> dynamic = context.getBean(CacheManager).getCache('dynamic')
         dynamic.put('key', 'value')
-        MapCache asyncBacking = new MapCache()
-        context.registerSingleton(AsyncCache, asyncBacking.async(), Qualifiers.byName('async'))
-        asyncBacking.put('key', 'value')
 
         expect: 'the reloader exists only in development mode'
         context.containsBean(reloader())
@@ -48,7 +58,6 @@ class CacheReloadSpec extends Specification {
         then:
         service.getValue('one') == 1
         dynamic.get('key', String).present
-        asyncBacking.nativeCache.size() == 1
         context.getBean(CacheInterceptor).is(interceptor)
 
         when: 'a class without cache operations is redefined in place'
@@ -64,7 +73,6 @@ class CacheReloadSpec extends Specification {
         then: 'every cache is emptied, the dynamic ones included, and the next invocation computes the value again'
         size(context, 'counter') == 0
         !dynamic.get('key', String).present
-        asyncBacking.nativeCache.isEmpty()
         service.getValue('one') == 2
 
         and: 'the interceptor, whose maps are keyed by methods that did not change, is kept'
@@ -81,6 +89,7 @@ class CacheReloadSpec extends Specification {
         CounterService service = context.getBean(CounterService)
         String counterDefinition = context.getBeanDefinition(CounterService).getClass().name
         String managerDefinition = context.getBeanDefinition(CacheManager).getClass().name
+        String keyGeneratorDefinition = context.getBeanDefinition(MappedKeyGenerator).getClass().name
 
         when: 'a class that is no longer loadable changes'
         service.increment('one')
@@ -108,7 +117,92 @@ class CacheReloadSpec extends Specification {
         then:
         size(context, 'counter') == 0
 
+        when: 'the generated definition of a key generator changes'
+        service.increment('one')
+        context.publishEvent(classChange([] as Set, [new ClassChange(keyGeneratorDefinition, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
+
+        then:
+        size(context, 'counter') == 0
+
+        when: 'a change applied in place names no class, as a Python method body patched in place where the classes generated from it stayed the same does'
+        service.increment('one')
+        context.publishEvent(classChange([] as Set, [], ReloadStrategy.RELOAD))
+
+        then: 'what changed is unknown'
+        size(context, 'counter') == 0
+
         cleanup:
+        context.close()
+    }
+
+    void "in development mode an in-place change of a helper nested in a key generator, which changes the keys it computes, invalidates every cache"() {
+        given:
+        ApplicationContext context = devContext(true)
+        MappedKeyGenerator generator = context.getBean(MappedKeyGenerator)
+        String helper = generator.helper.getClass().name
+
+        expect: 'the helper is a class of its own, nested in the key generator'
+        helper.startsWith(MappedKeyGenerator.name + '$')
+
+        and: 'a value is cached under the key the helper computes'
+        context.getBean(MappedService).greet('fred') == 'Hello fred'
+
+        when: 'the body of the helper is edited to map the names to lower case, and applied in place'
+        MappedKeyGenerator.lowerCase = true
+        context.publishEvent(classChange([] as Set, [new ClassChange(helper, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD))
+
+        then: 'a name the new mapping gives the key of the cached value is not served the value of another name'
+        context.getBean(MappedService).greet('FRED') == 'Hello FRED'
+
+        cleanup:
+        MappedKeyGenerator.lowerCase = false
+        context.close()
+    }
+
+    void "in development mode a reload waits for an asynchronous cache to be invalidated, and reports one that could not be"() {
+        given:
+        ApplicationContext context = devContext(true)
+        ControlledAsyncCache async = new ControlledAsyncCache()
+        context.registerSingleton(AsyncCache, async, Qualifiers.byName(async.name))
+        Logger logger = (Logger) LoggerFactory.getLogger(RELOADER)
+        ListAppender<ILoggingEvent> log = new ListAppender<>()
+        log.start()
+        logger.addAppender(log)
+        ExecutorService executor = Executors.newSingleThreadExecutor()
+
+        when: 'a class with cache operations is redefined in place'
+        Future<?> reload = executor.submit { context.publishEvent(cachedClassChange()) }
+
+        then: 'the reload waits for the asynchronous cache'
+        async.invalidating.await(10, TimeUnit.SECONDS)
+        pending(reload)
+
+        when: 'the asynchronous cache is invalidated'
+        async.invalidation.complete(true)
+        reload.get(10, TimeUnit.SECONDS)
+
+        then: 'the reload completes, and reports nothing'
+        warnings(log).isEmpty()
+
+        when: 'an asynchronous cache answers that it could not be invalidated'
+        async.expectInvalidation()
+        reload = executor.submit { context.publishEvent(cachedClassChange()) }
+
+        then:
+        async.invalidating.await(10, TimeUnit.SECONDS)
+        pending(reload)
+
+        when:
+        async.invalidation.complete(false)
+        reload.get(10, TimeUnit.SECONDS)
+
+        then: 'the failure is reported with the name of the cache'
+        warnings(log).size() == 1
+        warnings(log)[0].contains(async.name)
+
+        cleanup:
+        logger.detachAppender(log)
+        executor.shutdownNow()
         context.close()
     }
 
@@ -207,6 +301,26 @@ class CacheReloadSpec extends Specification {
         return cache.nativeCache.asMap().size()
     }
 
+    private static ClassChangeEvent cachedClassChange() {
+        return classChange([] as Set, [new ClassChange(CounterService.name, ClassChange.Kind.MODIFIED)], ReloadStrategy.RELOAD)
+    }
+
+    /**
+     * Whether a reload is still running a while after it started waiting.
+     */
+    private static boolean pending(Future<?> reload) {
+        try {
+            reload.get(200, TimeUnit.MILLISECONDS)
+            return false
+        } catch (TimeoutException ignored) {
+            return true
+        }
+    }
+
+    private static List<String> warnings(ListAppender<ILoggingEvent> log) {
+        return log.list.findAll { it.level == Level.WARN }*.formattedMessage
+    }
+
     private static Class<?> reloader() {
         return Class.forName(RELOADER)
     }
@@ -217,13 +331,58 @@ class CacheReloadSpec extends Specification {
 }
 
 
-class MapCache extends AbstractMapBasedSyncCache<Map<Object, Object>> {
-    MapCache() {
-        super(ConversionService.SHARED, new java.util.concurrent.ConcurrentHashMap<Object, Object>())
+/**
+ * An asynchronous cache whose invalidation completes when, and how, the test says.
+ */
+class ControlledAsyncCache implements AsyncCache<Map<Object, Object>> {
+
+    volatile CompletableFuture<Boolean> invalidation = new CompletableFuture<>()
+    volatile CountDownLatch invalidating = new CountDownLatch(1)
+
+    void expectInvalidation() {
+        invalidation = new CompletableFuture<>()
+        invalidating = new CountDownLatch(1)
     }
 
     @Override
     String getName() {
-        return 'async'
+        return 'controlled'
+    }
+
+    @Override
+    Map<Object, Object> getNativeCache() {
+        return [:]
+    }
+
+    @Override
+    <T> CompletableFuture<Optional<T>> get(Object key, Argument<T> requiredType) {
+        return CompletableFuture.completedFuture(Optional.empty())
+    }
+
+    @Override
+    <T> CompletableFuture<T> get(Object key, Argument<T> requiredType, Supplier<T> supplier) {
+        return CompletableFuture.completedFuture(supplier.get())
+    }
+
+    @Override
+    <T> CompletableFuture<Optional<T>> putIfAbsent(Object key, T value) {
+        return CompletableFuture.completedFuture(Optional.empty())
+    }
+
+    @Override
+    CompletableFuture<Boolean> put(Object key, Object value) {
+        return CompletableFuture.completedFuture(true)
+    }
+
+    @Override
+    CompletableFuture<Boolean> invalidate(Object key) {
+        return CompletableFuture.completedFuture(true)
+    }
+
+    @Override
+    CompletableFuture<Boolean> invalidateAll() {
+        CompletableFuture<Boolean> result = invalidation
+        invalidating.countDown()
+        return result
     }
 }

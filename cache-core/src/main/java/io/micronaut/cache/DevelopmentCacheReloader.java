@@ -48,8 +48,10 @@ import java.util.concurrent.TimeoutException;
  *
  * <ul>
  *     <li>A class change applied in place that retires a classloader, or that redefines a class with cache
- *     operations or a cache key generator, invalidates every cache: the values were computed by the code it
- *     replaces, and can hold instances of the retired classes.</li>
+ *     operations or a cache key generator, or a class nested in one, invalidates every cache: the values were
+ *     computed by the code it replaces, and can hold instances of the retired classes.</li>
+ *     <li>A change applied in place that names no class, such as the body of a Python method patched where the
+ *     classes generated from it stayed the same, invalidates every cache too: what changed is unknown.</li>
  *     <li>A class change applied in place that retires a classloader also recreates the cache interceptors,
  *     whose operation and key generator maps are keyed by the methods and classes of the retired generation.
  *     The advised beans that hold an interceptor are destroyed with it, as the dependency graph records, and
@@ -100,9 +102,14 @@ final class DevelopmentCacheReloader {
             recreate(CacheInterceptor.class, "a reload retired a classloader");
             return;
         }
+        if (change.changes().isEmpty()) {
+            // a change applied in place without a changed class, such as a Python method body patched in place
+            invalidateAll("a reload changed code that no class names");
+            return;
+        }
         for (ClassChange classChange : change.changes()) {
             String className = classChange.className();
-            if (isCached(className, change.newLoader())) {
+            if (isCachedOrNestedInCached(className, change.newLoader())) {
                 invalidateAll(className + " changed");
                 return;
             }
@@ -110,11 +117,33 @@ final class DevelopmentCacheReloader {
         // what the beans were as the context was compiled: a change applied in place leaves the definitions as they
         // were, and the event tells those built from a changed class
         for (BeanDefinition<?> definition : beanContext.getAllBeanDefinitions()) {
-            if (change.affectsDefinition(definition) && hasCacheOperations(definition)) {
+            if (change.affectsDefinition(definition) && (generatesKeys(definition) || hasCacheOperations(definition))) {
                 invalidateAll(definition.getBeanType().getName() + " changed");
                 return;
             }
         }
+    }
+
+    /**
+     * Whether the class, or a class it is nested in, has cache operations or generates cache keys: the code of a
+     * nested, inner, local or anonymous class runs as part of the classes enclosing it, such as a helper of a key
+     * generator that maps the arguments to the key.
+     *
+     * @param className The binary name of the changed class
+     * @param loader The loader of the new generation
+     * @return Whether cached values may have been computed from what it replaces
+     */
+    private static boolean isCachedOrNestedInCached(String className, ClassLoader loader) {
+        if (isCached(className, loader)) {
+            return true;
+        }
+        int simpleName = className.lastIndexOf('.') + 1;
+        for (int i = className.lastIndexOf('$'); i > simpleName; i = className.lastIndexOf('$', i - 1)) {
+            if (isCached(className.substring(0, i), loader)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -149,6 +178,22 @@ final class DevelopmentCacheReloader {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a bean generates cache keys: a class it is built from changed, such as a helper nested in it, so the
+     * keys of the cached values may no longer be the ones it computes.
+     *
+     * @param definition The definition of the bean
+     * @return Whether it is a cache key generator
+     */
+    private static boolean generatesKeys(BeanDefinition<?> definition) {
+        try {
+            return CacheKeyGenerator.class.isAssignableFrom(definition.getBeanType());
+        } catch (RuntimeException | LinkageError e) {
+            // a type that no longer resolves: what it was is unknown, so it counts
+            return true;
+        }
     }
 
     /**
@@ -236,7 +281,10 @@ final class DevelopmentCacheReloader {
                 sync.invalidateAll();
             } else if (cache instanceof AsyncCache<?> async) {
                 // waited for: the reload completes only once nothing of the retired code can be served from the cache
-                async.invalidateAll().get(INVALIDATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                Boolean invalidated = async.invalidateAll().get(INVALIDATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                if (Boolean.FALSE.equals(invalidated)) {
+                    LOG.warn("Cache {} could not be invalidated: it reported a failure", async.getName());
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
