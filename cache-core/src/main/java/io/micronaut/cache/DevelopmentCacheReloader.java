@@ -88,6 +88,11 @@ final class DevelopmentCacheReloader {
      */
     private static final Duration INVALIDATION_TIMEOUT = Duration.ofSeconds(30);
 
+    /**
+     * How many times the names of a manager's caches are copied before it is left out.
+     */
+    private static final int NAME_COPY_ATTEMPTS = 10;
+
     private final BeanContext beanContext;
 
     /**
@@ -260,7 +265,7 @@ final class DevelopmentCacheReloader {
         List<Object> caches = new ArrayList<>();
         for (BeanRegistration<CacheManager> registration : beanContext.getActiveBeanRegistrations(CacheManager.class)) {
             CacheManager<?> manager = registration.bean();
-            for (String name : List.copyOf(manager.getCacheNames())) {
+            for (String name : cacheNames(manager)) {
                 try {
                     add(caches, manager.getCache(name));
                 } catch (RuntimeException e) {
@@ -275,6 +280,27 @@ final class DevelopmentCacheReloader {
             add(caches, registration.bean());
         }
         return caches;
+    }
+
+    /**
+     * The names of the caches of a manager, copied while a request may create a dynamic cache: the default manager
+     * keeps them in a map that is not safe to read while another thread adds one, and a copy that ran into an
+     * addition is taken again.
+     *
+     * @param manager The cache manager
+     * @return The names, empty if no copy succeeded
+     */
+    private static List<String> cacheNames(CacheManager<?> manager) {
+        RuntimeException failure = null;
+        for (int attempt = 0; attempt < NAME_COPY_ATTEMPTS; attempt++) {
+            try {
+                return List.copyOf(manager.getCacheNames());
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+        }
+        LOG.warn("The caches of {} could not be listed for invalidation: {}", manager.getClass().getName(), failure.getMessage(), failure);
+        return List.of();
     }
 
     /**

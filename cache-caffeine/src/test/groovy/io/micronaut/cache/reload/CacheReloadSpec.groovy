@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import io.micronaut.cache.AbstractMapBasedSyncCache
 import io.micronaut.cache.AsyncCache
 import io.micronaut.cache.CacheManager
 import io.micronaut.cache.CounterService
@@ -15,12 +16,14 @@ import io.micronaut.context.ApplicationContext
 import io.micronaut.context.reload.ClassChange
 import io.micronaut.context.reload.ClassChangeEvent
 import io.micronaut.context.reload.ReloadStrategy
+import io.micronaut.core.convert.ConversionService
 import io.micronaut.core.type.Argument
 import io.micronaut.inject.qualifiers.Qualifiers
 import org.slf4j.LoggerFactory
 import spock.lang.Specification
 
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -240,6 +243,24 @@ class CacheReloadSpec extends Specification {
         context.close()
     }
 
+    void "in development mode a reload invalidates the caches of a manager whose names changed while they were copied"() {
+        given:
+        ApplicationContext context = devContext(true)
+        ChangingCacheManager manager = new ChangingCacheManager()
+        context.registerSingleton(CacheManager, manager, Qualifiers.byName('changing'))
+        manager.cache.put('key', 'value')
+
+        when: 'a class with cache operations is redefined in place, while a request adds a cache to the manager'
+        context.publishEvent(cachedClassChange())
+
+        then: 'the copy of the names is taken again, and the cache invalidated'
+        manager.copies == 2
+        manager.cache.nativeCache.isEmpty()
+
+        cleanup:
+        context.close()
+    }
+
     void "in development mode a reload that retires a classloader invalidates the caches and recreates the interceptor and the beans it advises"() {
         given:
         ApplicationContext context = devContext(true)
@@ -426,5 +447,44 @@ class ControlledAsyncCache implements AsyncCache<Map<Object, Object>> {
         CompletableFuture<Boolean> result = invalidation
         invalidating.countDown()
         return result
+    }
+}
+
+/**
+ * A cache manager whose names change while the first copy of them is taken, as when a request creates a dynamic
+ * cache meanwhile.
+ */
+class ChangingCacheManager implements CacheManager<Map<Object, Object>> {
+
+    final MapCache cache = new MapCache('changing')
+    int copies
+
+    @Override
+    Set<String> getCacheNames() {
+        if (copies++ == 0) {
+            // as the copy of a map a request adds a cache to meanwhile fails
+            throw new ConcurrentModificationException()
+        }
+        return [cache.name] as Set
+    }
+
+    @Override
+    SyncCache<Map<Object, Object>> getCache(String name) {
+        return cache
+    }
+}
+
+class MapCache extends AbstractMapBasedSyncCache<Map<Object, Object>> {
+
+    private final String name
+
+    MapCache(String name) {
+        super(ConversionService.SHARED, new ConcurrentHashMap<Object, Object>())
+        this.name = name
+    }
+
+    @Override
+    String getName() {
+        return name
     }
 }
