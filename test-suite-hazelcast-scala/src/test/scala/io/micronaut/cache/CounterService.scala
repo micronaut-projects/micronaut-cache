@@ -25,5 +25,5 @@ class CounterService:
   @CacheInvalidate
   def reset(name: String): Unit = counters.remove(name)
 
-  @CacheInvalidate
+  @CacheInvalidate(parameters = Array("name"))
   def set(name: String, value: Int): Unit = counters(name) = value
