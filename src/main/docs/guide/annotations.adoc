@@ -9,3 +9,6 @@ By using one of the annotations the api:cache.interceptor.CacheInterceptor[] is 
 If the return type of the method is a non-blocking type (either link:{jdkapi}/java.base/java/util/concurrent/CompletableFuture.html[CompletableFuture] or an instance of rs:Publisher[] the emitted result will be cached.
 
 In addition if the underlying Cache implementation supports non-blocking cache operations then cache values will be read from the cache without blocking, resulting in the ability to implement completely non-blocking cache operations.
+
+[.lang-typescript]
+TIP: Make a cached method `async` if its cache is remote, as with Hazelcast or Infinispan: the result of the promise is cached, and the event loop does not wait for the cache. A method that is not `async` blocks its event loop during each access to the cache.
