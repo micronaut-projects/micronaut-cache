@@ -343,6 +343,15 @@ String get(Id id) {
 }</code></pre>
 </div>
 </div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-scala hljs" data-lang="scala">case class Id(value: Int)
+
+@Cacheable(condition = "#{id.value &gt; 5}")
+def get(id: Id): String =
+  repository.get(id)</code></pre>
+</div>
+</div>
 
 <h1 id="caffeine"><a class="anchor" href="#caffeine"></a>5 Caching with Caffeine</h1>
 
@@ -587,6 +596,15 @@ class RemovalListenerImpl implements RemovalListener&lt;String, Integer&gt; {
         handler.handle(key, value, cause)
     }
 }</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-scala hljs" data-lang="scala">@Singleton
+class RemovalListenerImpl(handler: MyRemovalHandler) extends RemovalListener[String, Integer]:
+
+  override def onRemoval(key: String, value: Integer, cause: RemovalCause): Unit =
+    handler.handle(key, value, cause)</code></pre>
 </div>
 </div>
 <div class="admonitionblock note">
@@ -2320,6 +2338,18 @@ class HazelcastAdditionalSettings implements BeanCreatedEventListener&lt;Hazelca
         }
     }
 }</code></pre>
+</div>
+</div>
+<div class="listingblock multi-language-sample">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-scala hljs" data-lang="scala">@Singleton
+class HazelcastAdditionalSettings extends BeanCreatedEventListener[HazelcastClientConfiguration]:
+
+  override def onCreated(event: BeanCreatedEvent[HazelcastClientConfiguration]): HazelcastClientConfiguration =
+    val configuration = event.getBean
+    // Set anything on the configuration
+    configuration.setClusterName("dev")
+    configuration</code></pre>
 </div>
 </div>
 <div class="paragraph">
