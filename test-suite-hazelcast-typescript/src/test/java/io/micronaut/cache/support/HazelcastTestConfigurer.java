@@ -10,8 +10,8 @@ import org.testcontainers.containers.GenericContainer;
 import java.util.Map;
 
 /**
- * Supplies the Hazelcast container address to the Python tests running with the {@value #HAZELCAST_ENVIRONMENT}
- * environment (the {@code TestPropertyProvider} of the Java test runs before the Python runtime exists).
+ * Starts a Hazelcast container for the tests that run with the {@value #HAZELCAST_ENVIRONMENT} environment, such as
+ * {@code HazelcastTest}, and supplies its address to the application context.
  */
 @ContextConfigurer
 public class HazelcastTestConfigurer implements ApplicationContextConfigurer {

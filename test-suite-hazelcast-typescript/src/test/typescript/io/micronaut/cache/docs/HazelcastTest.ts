@@ -28,7 +28,9 @@ export class HazelcastTest {
         const cached = await counters.get("test", Integer);
         Assertions.assertEquals(2, cached.get());
 
-        Assertions.assertEquals("2", await this.client.retrieve("/get"));
+        // a value that only the cache holds
+        await counters.put("test", 5);
+        Assertions.assertEquals("5", await this.client.retrieve("/get"));
 
         await this.client.exchange("/del");
 
