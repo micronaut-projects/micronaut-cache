@@ -13,6 +13,7 @@ hazelcast: Hazelcast Support
 infinispan: Infinispan Support
 microstream: MicroStream Support
 noop: No Operation Cache Support
+development-mode: Development Mode
 endpoint: Endpoint
 control-panel: Control Panel
 cacheGuides: Guides
