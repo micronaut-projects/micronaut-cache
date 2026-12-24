@@ -24,10 +24,11 @@ export class HazelcastTest {
 
         Assertions.assertEquals("1", await this.client.retrieve("/inc"));
         Assertions.assertEquals("2", await this.client.retrieve("/inc"));
-        Assertions.assertEquals("2", await this.client.retrieve("/get"));
-
+        // read before /get, which would put the value in the cache itself
         const cached = await counters.get("test", Integer);
         Assertions.assertEquals(2, cached.get());
+
+        Assertions.assertEquals("2", await this.client.retrieve("/get"));
 
         await this.client.exchange("/del");
 
