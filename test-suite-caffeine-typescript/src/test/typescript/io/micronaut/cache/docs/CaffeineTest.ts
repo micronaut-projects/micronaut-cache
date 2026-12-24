@@ -4,7 +4,7 @@ import { Client } from "java:io.micronaut.http.client.annotation";
 import { MicronautTest } from "java:io.micronaut.test.extensions.junit5.annotation";
 import { Inject } from "java:jakarta.inject";
 import { Assertions, Test } from "java:org.junit.jupiter.api";
-import { ConditionalService } from "./ConditionalService";
+import { ConditionalService, Id } from "./ConditionalService";
 import { MyRemovalHandler } from "./MyRemovalHandler";
 
 @MicronautTest
@@ -43,8 +43,8 @@ export class CaffeineTest {
     conditionalTest(): void {
         // Get the same thing twice, ids > 5 are cached
         for (let i = 1; i <= 10; i++) {
-            const first = this.conditionalService.get(i);
-            const second = this.conditionalService.get(i);
+            const first = this.conditionalService.get(new Id(i));
+            const second = this.conditionalService.get(new Id(i));
             if (i > 5) {
                 Assertions.assertEquals(first, second);
             } else {
