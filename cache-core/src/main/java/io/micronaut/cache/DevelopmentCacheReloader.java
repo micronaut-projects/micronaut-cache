@@ -74,7 +74,7 @@ import java.util.concurrent.TimeoutException;
  * recreating it would destroy along with its watches.</p>
  *
  * @author graemerocher
- * @since 6.2.0
+ * @since 6.3.0
  */
 @Internal
 @Context
