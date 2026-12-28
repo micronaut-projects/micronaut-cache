@@ -15,6 +15,8 @@ micronaut-serde = "3.2.6"
 micronaut-sql = "7.2.1"
 micronaut-test-resources = "4.3.1"
 micronaut-validation = "5.2.1"
+micronaut-scala = "1.0.0-M3"
+scala = "3.9.0"
 graal-svm = "25.0.5"
 graal-plugin = "1.1.18"
 jackson-core = "2.23.0"
@@ -40,6 +42,10 @@ micronaut-serde-oracle-jdbc-json = { module = "io.micronaut.serde:micronaut-serd
 micronaut-sql = { module = "io.micronaut.sql:micronaut-sql-bom", version.ref = "micronaut-sql" }
 micronaut-test-resources = { module = "io.micronaut.testresources:micronaut-test-resources-bom", version.ref = "micronaut-test-resources" }
 micronaut-validation = { module = "io.micronaut.validation:micronaut-validation-bom", version.ref = "micronaut-validation" }
+
+micronaut-inject-scala = { module = "io.micronaut.scala:micronaut-inject-scala_3.9.0", version.ref = "micronaut-scala" }
+micronaut-runtime-scala = { module = "io.micronaut.scala:micronaut-runtime-scala", version.ref = "micronaut-scala" }
+scala3-library = { module = "org.scala-lang:scala3-library_3", version.ref = "scala" }
 
 cache-api = { module = "javax.cache:cache-api", version.ref = "cache-ri-impl" }
 cache-ri-impl = { module = "org.jsr107.ri:cache-ri-impl", version.ref = "cache-ri-impl" }
