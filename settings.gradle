@@ -36,6 +36,8 @@ include 'test-suite-hazelcast-scala'
 
 include 'test-suite-caffeine-native'
 
+include 'test-suite-dev-reload'
+
 enableFeaturePreview 'TYPESAFE_PROJECT_ACCESSORS'
 
 micronautBuild {
